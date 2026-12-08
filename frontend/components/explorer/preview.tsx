@@ -9,6 +9,7 @@ import { toast } from "sonner";
 import { Button } from "@/components/ui/button";
 import { Dialog } from "@/components/ui/dialog";
 import { ErrorState, Loading } from "@/components/ui/states";
+import { Docx } from "./docx";
 import { api, assetUrl, errorText, request } from "@/lib/api";
 import type { FileItem, FolderDetails } from "@/lib/types";
 import { bytes, categoryMeta, dateLabel } from "@/lib/utils";
@@ -65,10 +66,11 @@ export function Preview({ file, detail, close }: { file: FileItem; detail?: bool
   const url = assetUrl(`/files/${file.id}/preview`);
   const image = file.category === "images";
   const document = file.extension === "pdf";
+  const wordDocument = file.extension === "docx";
   const video = file.category === "videos";
   const audio = file.category === "audio";
   const text = textFormats.includes(file.extension);
-  const canPreview = !detail && !file.isDeleted && (image || document || video || audio || text) && !failed;
+  const canPreview = !detail && !file.isDeleted && (image || document || wordDocument || video || audio || text) && !failed;
 
   return (
     <Dialog title={file.name} description={`${categoryMeta[file.category].label} · ${bytes(file.size)} · Uploaded ${dateLabel(file.createdAt)}`} onClose={close} size={detail ? undefined : "wide"}>
@@ -88,6 +90,7 @@ export function Preview({ file, detail, close }: { file: FileItem; detail?: bool
             <img src={url} alt={file.name} style={{ width: `${zoom * 100}%`, maxWidth: "none" }} onError={() => setFailed(true)} />
           </div>}
           {document && <Pdf url={url} zoom={zoom} />}
+          {wordDocument && <Docx fileId={file.id} updatedAt={file.updatedAt} />}
           {video && <video controls preload="metadata" src={url} onError={() => setFailed(true)} />}
           {audio && <audio controls preload="metadata" src={url} onError={() => setFailed(true)} />}
           {text && <TextContent file={file} />}

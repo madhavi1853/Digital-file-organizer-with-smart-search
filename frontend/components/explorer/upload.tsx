@@ -59,7 +59,7 @@ export function UploadDialog({ close, folderId, initial }: { close: () => void; 
         try {
           await api.post("/files/upload", form, {
             signal: controller.signal,
-            onUploadProgress: ({ progress }) => update(id, { progress: Math.min(99, Math.round((progress ?? 0) * 100)) }),
+            onUploadProgress: ({ progress }) => update(id, { progress: Math.min(99, Math.round((progress ?? 0) * 300)) }),
           });
           update(id, { status: "saved", progress: 100 });
         } catch (error) {
@@ -100,7 +100,7 @@ export function UploadDialog({ close, folderId, initial }: { close: () => void; 
         }}>
         <span className="empty-icon"><CloudUpload size={24} /></span>
         <p>Drag and drop your files here</p>
-        <span>Up to {bytes(user.maxFileBytes)} per file</span>
+        <span>Maximum size: {bytes(user.maxFileBytes)} per file</span>
         <Button size="sm" variant="outline" onClick={() => input.current?.click()}>Choose files</Button>
       </div>
       {entries.length > 0 && <ul className="upload-queue" aria-label="Upload queue">
