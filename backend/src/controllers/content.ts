@@ -5,7 +5,7 @@ import { create as disposition } from "content-disposition";
 import { ApiError } from "../utils/http.js";
 import type { AssetStore } from "../services/assets.js";
 
-type Asset = { key: string; mime: string; name: string; size?: number };
+type Asset = { publicId: string; resourceType: "image" | "video" | "raw"; format?: string; mime: string; name: string; size?: number };
 
 function parseRange(header: string | undefined, size: number | undefined) {
   if (!header || !size) return undefined;
@@ -34,7 +34,7 @@ export async function sendAsset(req: Request, res: ExpressResponse, assets: Asse
     res.set("Content-Range", `bytes */${size}`);
     throw new ApiError(416, "Requested byte range is unavailable.");
   }
-  const upstream = await assets.read(asset.key, range && `bytes=${range.start}-${range.end}`);
+  const upstream = await assets.read(asset, range && `bytes=${range.start}-${range.end}`);
   if (!upstream.ok || !upstream.body) {
     await upstream.body?.cancel();
     throw new ApiError(502, "Storage could not open the file. Please retry.");

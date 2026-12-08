@@ -107,17 +107,22 @@ export function authService(config: Config, assets: AssetStore) {
       const extension = file.originalname.split(".").pop()?.toLowerCase() ?? "";
       if (!["jpg", "jpeg", "png", "webp", "gif"].includes(extension)) throw new ApiError(415, "Choose a JPEG, PNG, WebP, or GIF image.");
       const { mimeType } = await inspectFile(file.path, extension);
-      const key = `smart-file/profiles/${ownerId}/${randomUUID()}.${extension}`;
+      const key = `smart-file/profiles/${ownerId}/${randomUUID()}`;
       let previous;
       try {
-        await assets.put(file.path, key);
-        previous = await User.findByIdAndUpdate(ownerId, { profileImage: key, profileMime: mimeType });
+        const asset = await assets.put(file.path, key, "image");
+        previous = await User.findByIdAndUpdate(ownerId, {
+          profileImage: asset.publicId, profileImageUrl: asset.secureUrl, profileMime: mimeType,
+          profileResourceType: asset.resourceType, profileFormat: asset.format, profileVersion: asset.version,
+        });
         if (!previous) throw new ApiError(401, "Sign in to continue.");
       } catch (error) {
-        await assets.remove(key).catch(() => console.error("Profile upload cleanup failed"));
+        await assets.remove({ publicId: key, resourceType: "image" }).catch(() => console.error("Profile upload cleanup failed"));
         throw error;
       }
-      if (previous.profileImage) await assets.remove(previous.profileImage).catch(() => console.error("Old profile image cleanup failed"));
+      if (previous.profileImage) await assets.remove({
+        publicId: previous.profileImage, resourceType: previous.profileResourceType, format: previous.profileFormat,
+      }).catch(() => console.error("Old profile image cleanup failed"));
       return view(await User.findById(ownerId).orFail());
     },
   };

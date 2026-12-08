@@ -28,7 +28,10 @@ export function authController(auth: AuthService, assets: AssetStore) {
     }),
     avatar: json(async (req, res) => {
       if (!req.user.profileImage || !req.user.profileMime) throw new ApiError(404, "Profile image not found.");
-      await sendAsset(req, res, assets, { key: req.user.profileImage, mime: req.user.profileMime, name: "Profile image" }, true);
+      await sendAsset(req, res, assets, {
+        publicId: req.user.profileImage, resourceType: req.user.profileResourceType, format: req.user.profileFormat,
+        mime: req.user.profileMime, name: "Profile image",
+      }, true);
     }),
   };
 }

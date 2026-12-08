@@ -14,6 +14,7 @@ async function main() {
   await Promise.all(models.map((model) => model.init()));
   const server = createApp(config, cloudAssets(config)).listen(config.PORT, () => {
     console.log(`Smart File API listening on port ${config.PORT}`);
+    console.log("mongo db connection established");
   });
   for (const signal of ["SIGINT", "SIGTERM"] as const) {
     process.once(signal, () => server.close(() => { void mongoose.disconnect(); }));

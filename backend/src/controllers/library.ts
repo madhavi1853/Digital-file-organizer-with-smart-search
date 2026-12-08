@@ -22,9 +22,12 @@ export function libraryController(service: ReturnType<typeof files.fileService>)
   const content = (inline: boolean) => json(async (req, res) => {
     const file = await files.find(req.user._id, id(req));
     if (file.isDeleted || file.purging) throw new ApiError(404, "File not found.");
-    const previewable = ["pdf", "jpg", "jpeg", "png", "gif", "webp", "svg", "mp4", "webm", "mov", "avi", "mkv", "mp3", "wav", "aac", "m4a", "ogg", "txt", "csv", "json", "md", "log"];
+    const previewable = ["pdf", "docx", "jpg", "jpeg", "png", "gif", "webp", "svg", "mp4", "webm", "mov", "avi", "mkv", "mp3", "wav", "aac", "m4a", "ogg", "txt", "csv", "json", "md", "log"];
     if (inline && !previewable.includes(file.extension)) throw new ApiError(415, "This format is available for download.");
-    await sendAsset(req, res, service.assets, { key: file.cloudinaryPublicId, mime: file.mimeType, name: file.name, size: file.size }, inline);
+    await sendAsset(req, res, service.assets, {
+      publicId: file.cloudinaryPublicId, resourceType: file.cloudinaryResourceType, format: file.cloudinaryFormat,
+      mime: file.mimeType, name: file.name, size: file.size,
+    }, inline);
   });
 
   return {

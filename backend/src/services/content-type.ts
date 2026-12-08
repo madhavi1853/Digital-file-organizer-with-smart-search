@@ -1,5 +1,5 @@
-import { readFile } from "node:fs/promises";
-import { fileTypeFromBuffer } from "file-type";
+import { readFile, stat } from "node:fs/promises";
+import { fileTypeFromFile } from "file-type";
 import { fromBuffer } from "yauzl";
 import { SaxesParser } from "saxes";
 import type { Category } from "../models/index.js";
@@ -17,7 +17,8 @@ const binary: Record<string, [Category, string, ...string[]]> = {
   mp4: ["videos", "video/mp4", "mp4"], avi: ["videos", "video/x-msvideo", "avi"], mov: ["videos", "video/quicktime", "mov"],
   mkv: ["videos", "video/x-matroska", "mkv"], webm: ["videos", "video/webm", "webm"],
   mp3: ["audio", "audio/mpeg", "mp3"], wav: ["audio", "audio/wav", "wav"], aac: ["audio", "audio/aac", "aac"],
-  m4a: ["audio", "audio/mp4", "m4a"], ogg: ["audio", "audio/ogg", "ogg", "oga", "opus", "spx"],
+  m4a: ["audio", "audio/mp4", "m4a"], ogg: ["audio", "audio/ogg", "ogg", "oga", "opus", "spx", "ogx"],
+  opus: ["audio", "audio/ogg; codecs=opus", "opus", "ogg"],
   zip: ["other", "application/zip", "zip", "docx", "xlsx", "pptx"], gz: ["other", "application/gzip", "gz"],
   "7z": ["other", "application/x-7z-compressed", "7z"], rar: ["other", "application/vnd.rar", "rar"],
 };
@@ -44,14 +45,21 @@ function officePackage(buffer: Buffer, part: string): Promise<boolean> {
   });
 }
 
-export async function inspectFile(path: string, extension: string): Promise<{ category: Category; mimeType: string }> {
-  const buffer = await readFile(path);
-  if (!buffer.length) throw new ApiError(400, "Empty files cannot be uploaded.");
-  const detected = await fileTypeFromBuffer(buffer).catch(() => undefined);
+export async function inspectFile(path: string, extension: string, declaredMimeType = ""): Promise<{ category: Category; mimeType: string }> {
+  if ((await stat(path)).size === 0) throw new ApiError(400, "Empty files cannot be uploaded.");
+  const detected = await fileTypeFromFile(path).catch(() => undefined);
   const definition = Object.hasOwn(binary, extension) ? binary[extension] : undefined;
-  if (definition && detected && definition.slice(2).includes(detected.ext)) {
+  const mime = declaredMimeType.split(";", 1)[0].trim().toLowerCase();
+  const genericM4a = extension === "m4a" && detected?.ext === "mp4" &&
+    ["", "application/octet-stream", "audio/mp4", "audio/x-m4a", "audio/m4a"].includes(mime);
+  if (definition && detected && (definition.slice(2).includes(detected.ext) || genericM4a)) {
     return { category: definition[0], mimeType: definition[1] };
   }
+
+  const needsBuffer = ["docx", "xlsx", "pptx", "doc", "xls", "ppt", "txt", "csv", "svg", "json", "md", "log"].includes(extension);
+  if (!needsBuffer) throw new ApiError(415, "This file type is unsupported or its contents do not match its extension.");
+  const buffer = await readFile(path);
+  if (!buffer.length) throw new ApiError(400, "Empty files cannot be uploaded.");
 
   if (extension === "docx" || extension === "xlsx" || extension === "pptx") {
     const part = { docx: "word/document.xml", xlsx: "xl/workbook.xml", pptx: "ppt/presentation.xml" }[extension];

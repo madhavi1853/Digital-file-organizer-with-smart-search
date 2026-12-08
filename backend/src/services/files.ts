@@ -6,7 +6,7 @@ import { FileRecord, Folder, User } from "../models/index.js";
 import { ApiError, objectId, pagination } from "../utils/http.js";
 import { nameKey, prefixRange, safeUploadName, searchTerms } from "../utils/names.js";
 import type { bulk, ListQuery } from "../validators/index.js";
-import type { AssetStore } from "./assets.js";
+import { resourceTypeForCategory, type AssetReference, type AssetStore } from "./assets.js";
 import { inspectFile } from "./content-type.js";
 import { find as folderById } from "./folders.js";
 import { recordActivity, workspace, type Owner } from "./workspace.js";
@@ -99,17 +99,22 @@ export function fileService(assets: AssetStore) {
     for (const file of files) {
       const originalName = safeUploadName(file.originalname);
       const extension = extname(originalName).slice(1).toLowerCase();
-      const type = await inspectFile(file.path, extension);
-      prepared.push({ ...type, originalName, extension, size: file.size, path: file.path, key: `smart-file/files/${ownerId}/${randomUUID()}.${extension}` });
+      const type = await inspectFile(file.path, extension, file.mimetype);
+      const resourceType = resourceTypeForCategory(type.category);
+      const key = `smart-file/files/${ownerId}/${randomUUID()}${resourceType === "raw" ? `.${extension}` : ""}`;
+      prepared.push({ ...type, originalName, extension, size: file.size, path: file.path, key, resourceType });
     }
 
-    const stored: { file: typeof prepared[number]; url: string }[] = [];
-    const attempted: string[] = [];
+    const stored: { file: typeof prepared[number]; asset: Awaited<ReturnType<AssetStore["put"]>> }[] = [];
+    const attempted: AssetReference[] = [];
     try {
       for (const file of prepared) {
         signal.throwIfAborted();
-        attempted.push(file.key);
-        stored.push({ file, url: await assets.put(file.path, file.key) });
+        const reference = { publicId: file.key, resourceType: file.resourceType };
+        attempted.push(reference);
+        const asset = await assets.put(file.path, file.key, file.resourceType);
+        attempted[attempted.length - 1] = asset;
+        stored.push({ file, asset });
       }
       signal.throwIfAborted();
       return await workspace(ownerId, async (session) => {
@@ -118,12 +123,13 @@ export function fileService(assets: AssetStore) {
           { $inc: { storageUsed: total } }, { session, timestamps: false });
         if (!usage.modifiedCount) throw new ApiError(413, "This upload exceeds your storage limit.");
         const added = [];
-        for (const { file, url } of stored) {
+        for (const { file, asset } of stored) {
           const name = await distinctName(ownerId, folderId, file.originalName.slice(0, -(file.extension.length + 1)), file.extension, session);
           const [record] = await FileRecord.create([{
             ownerId, folderId, name, nameKey: nameKey(name), searchTerms: searchTerms(name, file.originalName, file.extension, file.category),
             originalName: file.originalName, extension: file.extension, mimeType: file.mimeType, size: file.size, category: file.category,
-            cloudinaryPublicId: file.key, cloudinaryUrl: url,
+            cloudinaryPublicId: asset.publicId, cloudinaryUrl: asset.secureUrl, cloudinaryResourceType: asset.resourceType,
+            cloudinaryFormat: asset.format, cloudinaryVersion: asset.version, cloudinaryBytes: asset.bytes,
           }], { session });
           await recordActivity(session, ownerId, "upload", `Uploaded “${name}”`, { fileId: record._id });
           added.push(fileView(record));
@@ -131,8 +137,8 @@ export function fileService(assets: AssetStore) {
         return added;
       });
     } catch (error) {
-      const cleanup = await Promise.allSettled(attempted.map(async (key) => {
-        if (!await FileRecord.exists({ ownerId, cloudinaryPublicId: key })) await assets.remove(key);
+      const cleanup = await Promise.allSettled(attempted.map(async (asset) => {
+        if (!await FileRecord.exists({ ownerId, cloudinaryPublicId: asset.publicId })) await assets.remove(asset);
       }));
       if (cleanup.some((result) => result.status === "rejected")) console.error("Failed to clean up interrupted uploads");
       if (signal.aborted) throw new ApiError(400, "Upload cancelled.");
@@ -146,7 +152,11 @@ export function fileService(assets: AssetStore) {
       if (!file) throw new ApiError(404, "File not found.");
       if (!file.isDeleted) throw new ApiError(409, "Move the file to Trash before permanently deleting it.");
       if (!file.purging) await FileRecord.updateOne({ _id: file._id }, { purging: true }, { session, timestamps: false });
-      return file.cloudinaryPublicId;
+      return {
+        publicId: file.cloudinaryPublicId,
+        resourceType: file.cloudinaryResourceType,
+        format: file.cloudinaryFormat,
+      };
     });
     await assets.remove(asset);
     await workspace(ownerId, async (session) => {

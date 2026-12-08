@@ -8,9 +8,11 @@ import mongoose from "mongoose";
 import jwt from "jsonwebtoken";
 import { MongoMemoryReplSet } from "mongodb-memory-server";
 import { createApp } from "../src/app.js";
-import { models } from "../src/models/index.js";
+import { FileRecord, models } from "../src/models/index.js";
 import type { Config } from "../src/config/env.js";
 import type { AssetStore } from "../src/services/assets.js";
+import { resourceTypeForCategory } from "../src/services/assets.js";
+import { inspectFile } from "../src/services/content-type.js";
 
 const secret = "test-secret-that-is-long-enough-for-the-suite";
 const origin = "http://localhost:3000";
@@ -23,23 +25,27 @@ let failDelete = false;
 let nextAsset = 0;
 
 const assets: AssetStore = {
-  async put(path, key) {
+  async put(path, publicId, resourceType) {
     const destination = join(directory, String(++nextAsset));
     await writeFile(destination, await readFile(path));
-    objects.set(key, destination);
-    return "https://example.invalid/asset";
+    objects.set(publicId, destination);
+    const bytes = (await readFile(destination)).byteLength;
+    return {
+      publicId, resourceType, secureUrl: `https://example.invalid/${resourceType}/${publicId}`,
+      format: resourceType === "image" ? "png" : "txt", version: 1, bytes,
+    };
   },
-  async remove(key) {
+  async remove(asset) {
     if (failDelete) {
       const { ApiError } = await import("../src/utils/http.js");
       throw new ApiError(502, "Storage could not delete the file.");
     }
-    const path = objects.get(key);
+    const path = objects.get(asset.publicId);
     if (path) await rm(path, { force: true });
-    objects.delete(key);
+    objects.delete(asset.publicId);
   },
-  async read(key) {
-    const path = objects.get(key);
+  async read(asset) {
+    const path = objects.get(asset.publicId);
     return path ? new Response(new Uint8Array(await readFile(path))) : new Response(null, { status: 404 });
   },
 };
@@ -52,7 +58,7 @@ before(async () => {
   const config: Config = {
     NODE_ENV: "test", MONGODB_URI: mongo.getUri(), JWT_SECRET: secret, JWT_EXPIRES_IN: "1h",
     CLOUDINARY_CLOUD_NAME: "unused", CLOUDINARY_API_KEY: "unused", CLOUDINARY_API_SECRET: "unused",
-    CLIENT_URL: origin, PORT: 4000, STORAGE_LIMIT_MB: 2, MAX_FILE_MB: 1, TRUST_PROXY: 0,
+    CLIENT_URL: origin, PORT: 4000, STORAGE_LIMIT_MB: 2, MAX_FILE_MB: 2, TRUST_PROXY: 0,
   };
   server = createApp(config, assets).listen(0, "127.0.0.1");
   await once(server, "listening");
@@ -84,6 +90,40 @@ async function request(path: string, { cookie, method = "GET", body, status = 20
 const credentials = { name: "Asha Rao", email: "asha@example.com", password: "strongpassword", confirmPassword: "strongpassword" };
 const cookieFrom = (response: Response) => response.headers.get("set-cookie")!.split(";")[0];
 const post = "POST";
+
+test("chooses Cloudinary resource types by file category", () => {
+  assert.deepEqual(
+    ["documents", "images", "videos", "audio", "other"].map(resourceTypeForCategory),
+    ["raw", "image", "video", "video", "raw"],
+  );
+});
+
+test("accepts WhatsApp audio formats by extension and container signature", async () => {
+  const opus = Buffer.alloc(40);
+  Buffer.from("OggS").copy(opus);
+  Buffer.from("OpusHead").copy(opus, 28);
+  const mp4 = Buffer.alloc(16);
+  mp4.writeUInt32BE(16);
+  mp4.write("ftyp", 4);
+  mp4.write("isom", 8);
+  const wav = Buffer.alloc(12);
+  wav.write("RIFF");
+  wav.write("WAVE", 8);
+  const audio = [
+    { extension: "opus", mime: "audio/opus", bytes: opus, expected: "audio/ogg; codecs=opus" },
+    { extension: "ogg", mime: "audio/ogg", bytes: opus, expected: "audio/ogg" },
+    { extension: "m4a", mime: "audio/mp4", bytes: mp4, expected: "audio/mp4" },
+    { extension: "aac", mime: "audio/aac", bytes: Buffer.from([0xff, 0xf1, 0x50, 0x80]), expected: "audio/aac" },
+    { extension: "mp3", mime: "audio/mpeg", bytes: Buffer.from([0xff, 0xfb, 0x90, 0x64]), expected: "audio/mpeg" },
+    { extension: "wav", mime: "audio/wav", bytes: wav, expected: "audio/wav" },
+  ];
+
+  for (const [index, item] of audio.entries()) {
+    const path = join(directory, `audio-${index}`);
+    await writeFile(path, item.bytes);
+    assert.deepEqual(await inspectFile(path, item.extension, item.mime), { category: "audio", mimeType: item.expected });
+  }
+});
 
 test("registration, login, revocation, expiration and password change", async () => {
   const { response, result } = await request("/auth/register", { method: post, body: credentials, status: 201 });
@@ -140,7 +180,7 @@ test("folder lifecycle, owned search and files through upload, preview, move, tr
   invalid.set("file", new Blob(["text disguised as an image"], { type: "image/png" }), "bad.png");
   await request("/files/upload", { method: post, cookie, body: invalid, status: 415 });
   const oversized = new FormData();
-  oversized.set("file", new Blob([new Uint8Array(1_048_577)]), "large.txt");
+  oversized.set("file", new Blob([new Uint8Array(2 * 1024 * 1024 + 1)]), "large.txt");
   await request("/files/upload", { method: post, cookie, body: oversized, status: 413 });
 
   const form = new FormData();
@@ -152,6 +192,13 @@ test("folder lifecycle, owned search and files through upload, preview, move, tr
   assert.equal(file.name, "Résumé.txt");
   assert.equal(file.category, "documents");
   assert.equal(file.cloudinaryPublicId, undefined);
+  const storedFile = await FileRecord.findById(file.id).orFail();
+  assert.match(storedFile.cloudinaryPublicId, /^smart-file\/files\/.+\.txt$/);
+  assert.match(storedFile.cloudinaryUrl, /^https:\/\/example\.invalid\/raw\//);
+  assert.equal(storedFile.cloudinaryResourceType, "raw");
+  assert.equal(storedFile.cloudinaryFormat, "txt");
+  assert.equal(storedFile.cloudinaryVersion, 1);
+  assert.equal(storedFile.cloudinaryBytes, Buffer.byteLength("works with content"));
   const duplicate = new FormData();
   duplicate.set("folderId", child);
   duplicate.set("file", new Blob(["second version"]), "Résumé.txt");
